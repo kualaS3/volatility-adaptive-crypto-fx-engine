@@ -104,13 +104,3 @@ def strangle_value(spot: float, strike_call: float, strike_put: float,
     """Value of a long strangle, out-of-the-money call plus put."""
     return (bs_call(spot, strike_call, time_years, sigma)
             + bs_put(spot, strike_put, time_years, sigma))
-
-
-def call_payoff(spot_expiry: float, strike: float) -> float:
-    """Payoff of a long call held to expiry."""
-    return max(spot_expiry - strike, 0.0)
-
-
-def put_payoff(spot_expiry: float, strike: float) -> float:
-    """Payoff of a long put held to expiry."""
-    return max(strike - spot_expiry, 0.0)

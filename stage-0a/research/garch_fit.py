@@ -41,17 +41,11 @@ def fit_garch(returns: pd.Series):
 
     Returns the fitted result object from the arch package. The caller
     reads params and conditional volatility off it, or passes it to
-    summarize_fit and forecast_next_variance below.
+    summarize_fit below.
     """
     model = arch_model(returns, mean="Constant", vol="Garch", p=1, q=1,
                        dist="normal")
     return model.fit(disp="off")
-
-
-def forecast_next_variance(fitted_result) -> float:
-    """One-step-ahead variance forecast for the next day, in percent squared."""
-    forecast = fitted_result.forecast(horizon=1)
-    return float(forecast.variance.iloc[-1, 0])
 
 
 def next_variance(omega: float, alpha: float, beta: float,
