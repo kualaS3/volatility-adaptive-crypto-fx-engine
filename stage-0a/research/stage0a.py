@@ -1,27 +1,14 @@
 """Stage 0A: EWMA vs vanilla GARCH(1,1) on daily realized variance.
 
-For each asset, the five crypto assets then EUR/USD, the pipeline is:
+For each asset in ASSETS: load the 5-minute bars, build the daily
+frame, split 80/20, fit GARCH(1,1) on train, forecast one day ahead
+across test with refits every 20 days, score against constant and
+EWMA baselines on QLIKE, MSE and Mincer-Zarnowitz, run a
+Diebold-Mariano test against the best baseline, and write the
+results tables to research/stage0a_summary.md. The method and the
+findings are written up in README.md. This file only computes.
 
-1. Load the 5-minute bars from research/data and build the daily
-   frame: percent log returns from the daily closes and daily
-   realized variance from the squared 5-minute returns.
-2. Split 80/20. The first 80 percent of days train the model, the
-   last 20 percent are the out-of-sample test set.
-3. Fit GARCH(1,1) on the training daily returns and report its
-   parameters.
-4. Forecast one day ahead across the test set, refitting on an
-   expanding window every 20 days, so no forecast ever sees a return
-   from its own day or later.
-5. Score the GARCH forecasts against a constant-variance baseline
-   and an EWMA baseline on the same test days, with QLIKE, MSE and a
-   Mincer-Zarnowitz regression, all against next-day realized
-   variance. A Diebold-Mariano test then asks whether the QLIKE gap
-   between GARCH and the best baseline is bigger than noise.
-6. Run the Ljung-Box and ARCH-LM diagnostics on the in-sample
-   standardised residuals.
-7. Write research/stage0a_summary.md.
-
-Run from the repo root: python -m research.stage0a
+Run from stage-0a: python -m research.stage0a
 """
 
 from __future__ import annotations
@@ -62,19 +49,6 @@ ASSETS = [
     ("SOL", "research/data/sol_usd_5m.parquet", 365),
     ("EUR/USD", "research/data/eurusd_5m.parquet", 252),
 ]
-
-FX_BLOCKED_NOTE = (
-    "EUR/USD is not in the table above: no free 2-year 5-minute source "
-    "is reachable from this machine. Dukascopy datafeed answers a few "
-    "requests, then returns HTTP 429, then stops answering. histdata.com "
-    "does not answer. Kraken EURUSD OHLC answers, but its `since` "
-    "pagination is erratic: repeated calls return inconsistent, "
-    "overlapping windows that never reach before the last few days, so "
-    "no trustworthy 2-year series can be built from it. Yahoo Finance "
-    "intraday bars only go back about 60 days. The pipeline skips a "
-    "missing data file with a warning, so EUR/USD slots in the moment "
-    "a source is found."
-)
 
 
 def analyze_asset(name: str, parquet_path: Path,
@@ -189,92 +163,28 @@ def print_asset(result: dict) -> None:
           f"stat={result['dm_stat']:.2f} p={result['dm_pvalue']:.4f}")
 
 
-def interpretation(result: dict) -> str:
-    """One plain paragraph saying whether GARCH beat the baselines.
-
-    The verdict is read off the QLIKE numbers, not written by hand:
-    the best baseline is whichever of Constant and EWMA scored lower,
-    and the improvement is the percentage drop in QLIKE from that
-    baseline to GARCH. The Diebold-Mariano p-value says whether that
-    gap is bigger than noise. The Mincer-Zarnowitz slope says whether
-    the GARCH forecasts were calibrated.
-    """
-    name = result["name"]
-    garch = result["metrics"]["GARCH(1,1)"]
-    best = result["metrics"][result["best_baseline"]]
-    improvement = 100.0 * (best["qlike"] - garch["qlike"]) / best["qlike"]
-    if improvement > 0:
-        verdict = (
-            f"GARCH beat the best baseline ({result['best_baseline']}) "
-            f"by {improvement:.1f}% on QLIKE"
-        )
-    else:
-        verdict = (
-            f"GARCH did not beat the best baseline "
-            f"({result['best_baseline']}). It was {-improvement:.1f}% "
-            f"worse on QLIKE"
-        )
-    if result["dm_pvalue"] < 0.05:
-        significance = (
-            f"The Diebold-Mariano p-value of {result['dm_pvalue']:.3f} "
-            f"is below 0.05, so the gap is bigger than noise and the "
-            f"edge is statistically significant"
-        )
-    else:
-        significance = (
-            f"The Diebold-Mariano p-value of {result['dm_pvalue']:.3f} "
-            f"is above 0.05, so the gap is within noise and the edge "
-            f"is not statistically significant on this test set"
-        )
-    slope = garch["mz"]["slope"]
-    if 0.8 <= slope <= 1.2:
-        calibration = (
-            f"The Mincer-Zarnowitz slope of {slope:.2f} is near 1, so "
-            f"the GARCH forecasts were roughly calibrated"
-        )
-    elif slope < 0.8:
-        calibration = (
-            f"The Mincer-Zarnowitz slope of {slope:.2f} is below 1, so "
-            f"the GARCH forecasts overreacted a little: they swung "
-            f"wider than the realised variance did"
-        )
-    else:
-        calibration = (
-            f"The Mincer-Zarnowitz slope of {slope:.2f} is above 1, so "
-            f"the GARCH forecasts under-reacted: they moved less than "
-            f"the realised variance did"
-        )
-    return (
-        f"On {name}, {verdict}. The constant-variance baseline scored "
-        f"{result['metrics']['Constant']['qlike']:.3f} on QLIKE and EWMA "
-        f"scored {result['metrics']['EWMA (0.94)']['qlike']:.3f}, against "
-        f"{garch['qlike']:.3f} for GARCH. {significance}. {calibration}, "
-        f"and the R-squared of {garch['mz']['r_squared']:.3f} reflects "
-        f"how much of the day-to-day realised variance a variance "
-        f"forecast can explain."
-    )
-
-
 def build_summary_markdown(results: list, skipped: list) -> str:
     """Assemble research/stage0a_summary.md from the computed results.
 
-    Assets listed in ASSETS whose data file is missing are named in a
-    note at the end, so the write-up records what did not run and why
-    instead of silently dropping it.
+    Results only: a headline table across assets, then per asset the
+    data line, the fitted parameters, the diagnostics and the metric
+    table. No method and no interpretation. Those live in README.md.
+    Assets with no data file are listed in one line.
     """
     lines = [
         "# Stage 0A: EWMA vs GARCH(1,1) on daily realized variance",
         "",
-        "Out-of-sample variance forecasts from a GARCH(1,1) fitted on "
-        "percent daily log returns, scored against a constant-variance "
-        "baseline and an EWMA baseline with lambda 0.94. The realised "
-        "variance each day is the sum of the squared 5-minute log "
-        "returns inside that day, in percent squared. QLIKE is the "
-        "headline metric and MSE is reported alongside it. A "
-        "Diebold-Mariano test on the per-day QLIKE losses asks whether "
-        "the GARCH edge over the best baseline is bigger than noise.",
-        "",
+        "| Asset | QLIKE GARCH | QLIKE EWMA | QLIKE Constant | DM p-value |",
+        "|---|---|---|---|---|",
     ]
+    for result in results:
+        m = result["metrics"]
+        lines.append(
+            f"| {result['name']} | {m['GARCH(1,1)']['qlike']:.4f} | "
+            f"{m['EWMA (0.94)']['qlike']:.4f} | "
+            f"{m['Constant']['qlike']:.4f} | {result['dm_pvalue']:.3f} |"
+        )
+    lines.append("")
     for result in results:
         s = result["summary"]
         lines += [
@@ -328,17 +238,12 @@ def build_summary_markdown(results: list, skipped: list) -> str:
             f"statistic {result['dm_stat']:.2f}, "
             f"p-value {result['dm_pvalue']:.4f}.",
             "",
-            interpretation(result),
-            "",
         ]
     if skipped:
         lines += [
-            "## Skipped assets",
+            "## Skipped",
             "",
-            f"The following listed assets had no data file and were "
-            f"skipped: {', '.join(name for name, _, _ in skipped)}.",
-            "",
-            FX_BLOCKED_NOTE,
+            f"No data file: {', '.join(name for name, _, _ in skipped)}.",
             "",
         ]
     return "\n".join(lines)
